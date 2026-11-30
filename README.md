@@ -41,10 +41,24 @@ Whisper 另有 tiny/base 已缓存、medium/large-v3 首次需下载。
 - 命名摘要依赖该视频已有画面描述或对白；两者都没有时安全降级。
 - 无说话人的对白不做说话人分离（speaker 字段仍为占位）。
 - **重要边界**：无清晰人声的素材（风声/音乐/环境音，如相机短片、航拍）Whisper 会产生幻觉文字（重复字、把水印字幕当成台词）。这类素材的转录对白和基于对白的 AI 命名都不可靠，应改用「分析画面」后的画面描述来命名。批量转录前先按音轨/素材类型筛选。
+- **重建库注意**：若需从备份重建 `index.db`，必须带上 `media_kind` / `has_audio` / `content_text` 三列，否则音轨状态全丢、自动理解不会转录任何对白。可用 `python tests/backfill_has_audio.py --root <目录>` 用 ffprobe 回填修正。
+
+## 自动理解的进度 / 中断 / 续跑
+
+「自动理解全部」跑起来后，页面顶部会出现进度条（百分比 + 当前素材名 + 成功/失败数）：
+
+- **进度条**：job 进度落库 `understand_jobs`，刷新页面自动恢复轮询，不会丢进度。
+- **停止**：点「停止」是优雅停止——当前素材完成后即止，不会硬杀线程写坏数据。
+- **继续上次**：点「继续上次」用原参数重启，已理解的素材自动跳过（断点续跑）。刷新页面后这两个按钮仍在。
+- **服务重启**：未跑完的 job 标记为「已中断」，不会假装还在跑，点「继续上次」接着跑。
+- 同一文件夹同时只能跑一个理解任务（防止两个任务抢本地模型）。
+
+监控进度也可命令行：`python tests/watch_understand.py <jobId>`。
 
 ## 自测
 
 ```bash
+.venv/bin/python tests/test_understand_jobs.py     # 17 条：落库/取消/续跑/中断恢复/并发保护
 .venv/bin/python tests/test_v04.py                 # 12 条确定性逻辑测试（无需服务）
 .venv/bin/python tests/test_v05.py                 # 8 条：图片入库/内容层/自动理解调度
 .venv/bin/python tests/test_dialogue.py            # 9 条：对白幻觉过滤

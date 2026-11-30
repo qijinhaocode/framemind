@@ -79,6 +79,15 @@
   .asr-bar > i{display:block;height:100%;width:0;background:var(--accent);border-radius:999px;transition:width .4s ease}
   .asr-bar.done > i{background:var(--ok)}
   .asr-bar.failed > i{background:var(--danger)}
+  /* V0.5 自动理解进度条（可中断/续跑） */
+  #understandPanel{padding:9px 14px;border-bottom:1px solid var(--line);background:#fbfdff;display:none;align-items:center;gap:10px;font-size:12.5px}
+  #understandPanel.show{display:flex}
+  #understandPanel .ubar{flex:1}
+  #understandPanel .asr-bar{margin:0}
+  #understandPanel .uact{display:flex;gap:6px}
+  #understandPanel .asr-progress{margin:0;min-height:auto;flex:0 0 auto;max-width:56vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #understandPanel.st-cancelled .asr-bar > i{background:var(--danger)}
+  #understandPanel.st-interrupted .asr-bar > i{background:#f59e0b}
   /* V0.4 批量转录 / 对话时间线 */
   .tl-item{padding:8px 10px;border-left:3px solid var(--accent);background:#f8fafc;border-radius:0 7px 7px 0;margin-bottom:8px;cursor:pointer}
   .tl-item:hover{background:#eef2ff}
@@ -106,6 +115,17 @@
   <button id="btnOpenTimeline">对话时间线</button>
   <button id="btnOpenAsr" style="margin-left:auto">🎙 语音转文字</button>
 </header>
+
+<div id="understandPanel">
+  <span class="chip" id="uStatus">—</span>
+  <div class="ubar"><div class="asr-bar" id="uBar"><i></i></div></div>
+  <span class="asr-progress" id="uProgress"></span>
+  <div class="uact">
+    <button id="btnUnderstandStop">停止</button>
+    <button id="btnUnderstandResume">继续上次</button>
+    <button id="btnUnderstandDismiss">隐藏</button>
+  </div>
+</div>
 
 <main>
   <div class="toolbar">

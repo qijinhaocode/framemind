@@ -471,39 +471,112 @@ function batchSetProgress(pct, text) {
   $('#batchProgress').textContent = text || '';
 }
 
-// ---------- V0.5 自动理解（图片+视频→统一内容层）----------
+// ---------- V0.5 自动理解（图片+视频→统一内容层，可中断/续跑）----------
 let understandJobId = null;
 let understandTimer = null;
+
+const U_LABEL = { queued: '排队中', running: '运行中', done: '已完成',
+                  cancelled: '已停止', interrupted: '已中断' };
+
+function uShow(st) {
+  const panel = $('#understandPanel');
+  panel.classList.add('show');
+  panel.classList.remove('st-cancelled', 'st-interrupted');
+  if (st.status === 'cancelled') panel.classList.add('st-cancelled');
+  if (st.status === 'interrupted') panel.classList.add('st-interrupted');
+  $('#uStatus').textContent = U_LABEL[st.status] || st.status;
+  $('#uStatus').className = 'chip' + (st.status === 'done' ? '' : ' gray');
+  const pct = Math.max(0, Math.min(100, st.progress_pct || 0));
+  const fill = $('#uBar').querySelector('i');
+  fill.style.width = pct + '%';
+  $('#uBar').classList.toggle('done', st.status === 'done');
+  $('#uProgress').textContent = `${st.done || 0}/${st.total || 0} · ${pct}% · ${st.progress || ''}`;
+  $('#btnUnderstandStop').disabled = !['queued', 'running'].includes(st.status);
+  const canResume = ['done', 'cancelled', 'interrupted'].includes(st.status)
+    && (st.total || 0) > (st.done || 0);
+  $('#btnUnderstandResume').disabled = !canResume;
+}
+
+async function uPoll(jobId, { notify = false } = {}) {
+  try {
+    const st = await api('/api/understand/status?jobId=' + encodeURIComponent(jobId));
+    uShow(st);
+    if (st.status === 'done') {
+      if (understandTimer) { clearInterval(understandTimer); understandTimer = null; }
+      $('#btnUnderstand').disabled = false;
+      const fails = (st.failed || []).length;
+      if (notify) msg(`自动理解完成：成功 ${st.done}，失败 ${fails}。刷新列表可看到内容摘要`, fails ? 'err' : 'ok');
+      await loadVideos($('#search').value.trim());
+    } else if (st.status === 'cancelled' || st.status === 'interrupted') {
+      if (understandTimer) { clearInterval(understandTimer); understandTimer = null; }
+      $('#btnUnderstand').disabled = false;
+      if (notify) msg('自动理解已停止，点「继续上次」从断点续跑', 'ok');
+      await loadVideos($('#search').value.trim());
+    }
+    return st;
+  } catch (e) { msg('状态查询失败：' + e.message, 'err'); return null; }
+}
+
+function uStartPolling(jobId) {
+  understandJobId = jobId;
+  if (understandTimer) clearInterval(understandTimer);
+  understandTimer = setInterval(() => uPoll(jobId, { notify: true }), 2000);
+}
 
 $('#btnUnderstand').onclick = async () => {
   const root = currentRoot || $('#folder').value.trim();
   if (!root) { msg('请先选择并扫描一个文件夹', 'err'); return; }
-  if (understandTimer) { clearInterval(understandTimer); understandTimer = null; }
   try {
     const pv = await api('/api/understand/preview?root=' + encodeURIComponent(root));
-    const text = `将自动理解 ${pv.total} 个素材：${pv.images} 张图片（画面描述）+ ${pv.videos} 个视频（${pv.todo_vision} 个待理解画面）`
-      + `\n无清晰人声的素材会靠画面命名，可信对白会并入内容层。`
-      + `\n\n预计较久（每个几秒到十几秒），后台运行。开始吗？`;
+    const text = `将自动理解 ${pv.total} 个素材：${pv.images} 张图片（画面描述）+ ${pv.videos} 个视频（${pv.todo_vision} 个待理解画面）\n`
+      + `本次待处理：画面 ${pv.todo_vision} 个 / 转录 ${pv.todo_asr} 个（已理解的自动跳过）\n`
+      + `无清晰人声的素材会靠画面命名，可信对白会并入内容层。\n\n后台运行，可随时「停止」，刷新页面也能续看进度。开始吗？`;
     if (!confirm(text)) return;
     const r = await api('/api/understand/start', { method: 'POST', body: { root } });
-    understandJobId = r.jobId;
+    if (!r.ok) { msg('启动失败：' + (r.error || '未知'), 'err'); return; }
     $('#btnUnderstand').disabled = true;
+    $('#understandPanel').dataset.root = root;
     msg('自动理解已启动，后台运行中…', 'ok');
-    understandTimer = setInterval(async () => {
-      try {
-        const st = await api('/api/understand/status?jobId=' + encodeURIComponent(understandJobId));
-        msg(`自动理解 ${st.done}/${st.total} · ${st.progress_pct}% · ${st.progress}`, 'ok');
-        if (st.status === 'done') {
-          clearInterval(understandTimer); understandTimer = null;
-          $('#btnUnderstand').disabled = false;
-          const fails = (st.failed || []).length;
-          msg(`自动理解完成：成功 ${st.done}，失败 ${fails}。刷新列表可看到内容摘要`, fails ? 'err' : 'ok');
-          await loadVideos($('#search').value.trim());
-        }
-      } catch (e) { msg('状态查询失败：' + e.message, 'err'); }
-    }, 2000);
+    uStartPolling(r.jobId);
   } catch (e) { msg('启动自动理解失败：' + e.message, 'err'); }
 };
+
+$('#btnUnderstandStop').onclick = async () => {
+  if (!understandJobId) return;
+  if (!confirm('停止后当前素材跑完即止，未完成的下次可「继续上次」从断点续跑。确认停止？')) return;
+  try {
+    await api('/api/understand/stop', { method: 'POST', body: { jobId: understandJobId } });
+    msg('已请求停止，当前素材完成后即止…', 'ok');
+  } catch (e) { msg('停止失败：' + e.message, 'err'); }
+};
+
+$('#btnUnderstandResume').onclick = async () => {
+  if (!understandJobId) return;
+  try {
+    const r = await api('/api/understand/resume', { method: 'POST', body: { jobId: understandJobId } });
+    if (!r.ok) { msg('续跑失败：' + (r.error || '未知'), 'err'); return; }
+    $('#btnUnderstand').disabled = true;
+    msg('已从断点续跑，已理解的素材自动跳过', 'ok');
+    uStartPolling(r.jobId);
+  } catch (e) { msg('续跑失败：' + e.message, 'err'); }
+};
+
+$('#btnUnderstandDismiss').onclick = () => {
+  $('#understandPanel').classList.remove('show');
+};
+
+// 页面加载后恢复：有活跃 job 就续显进度，有中断/停止 job 就提示可续跑
+async function restoreUnderstand() {
+  try {
+    const st = await api('/api/understand/latest' + (currentRoot ? '?root=' + encodeURIComponent(currentRoot) : ''));
+    if (!st) return;
+    uShow(st);
+    if (st.status === 'queued' || st.status === 'running') {
+      $('#btnUnderstand').disabled = true;
+      uStartPolling(st.job_id);
+    }
+  } catch (_) {}
+}
 
 $('#btnOpenBatch').onclick = () => {
   if (!$('#batchRoot').value && currentRoot) $('#batchRoot').value = currentRoot;
@@ -594,3 +667,4 @@ $('#timelineClear').onclick = () => { $('#timelineSearch').value = ''; loadTimel
 $('#timelineSearch').addEventListener('keydown', e => { if (e.key === 'Enter') $('#timelineSearchBtn').click(); });
 
 loadStatus();
+restoreUnderstand();  // 恢复上次任务进度条（含中断/停止后的「继续上次」）

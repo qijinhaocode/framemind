@@ -108,6 +108,24 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TEXT
 );
 
+-- 自动理解 job 级记忆：进度/参数/取消请求落库，服务重启后可恢复或续跑
+CREATE TABLE IF NOT EXISTS understand_jobs (
+  job_id       TEXT PRIMARY KEY,
+  root         TEXT NOT NULL,
+  params_json  TEXT,
+  status       TEXT NOT NULL,       -- queued/running/interrupted/cancelled/done
+  done         INTEGER DEFAULT 0,
+  total        INTEGER DEFAULT 0,
+  progress_pct INTEGER DEFAULT 0,
+  progress     TEXT DEFAULT '',
+  failed_json  TEXT DEFAULT '[]',
+  cancel_req   INTEGER DEFAULT 0,
+  created_at   TEXT,
+  updated_at   TEXT,
+  finished_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_understand_jobs_root ON understand_jobs(root, created_at);
+
 CREATE TABLE IF NOT EXISTS segments (
   segment_id   INTEGER PRIMARY KEY AUTOINCREMENT,
   video_id     TEXT NOT NULL,

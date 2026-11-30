@@ -24,6 +24,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.on_event("startup")
 def startup() -> None:
     init_db()
+    understand.recover_stale()  # 上次服务重启残留的活跃 job 标为 interrupted
 
 
 def require_token(request: Request) -> None:
@@ -340,6 +341,38 @@ def api_understand_status(jobId: str = ""):
     if not st:
         raise HTTPException(404, "任务不存在")
     return st
+
+
+@app.get("/api/understand/latest")
+def api_understand_latest(root: str = ""):
+    """最近一个 job（页面刷新后恢复进度/状态用）；无则 null。"""
+    return understand.latest(root)
+
+
+@app.post("/api/understand/stop")
+def api_understand_stop(request: Request, body: dict = Body(...)):
+    """请求优雅停止（当前素材完成后即止）。"""
+    require_token(request)
+    jid = str(body.get("jobId", "")).strip()
+    if not jid:
+        raise HTTPException(400, "缺少 jobId")
+    result = understand.cancel(jid)
+    if not result.get("ok"):
+        raise HTTPException(409, result.get("error", "无法停止"))
+    return result
+
+
+@app.post("/api/understand/resume")
+def api_understand_resume(request: Request, body: dict = Body(...)):
+    """从断点续跑：复用旧 job 参数，已完成素材自动跳过。"""
+    require_token(request)
+    jid = str(body.get("jobId", "")).strip()
+    if not jid:
+        raise HTTPException(400, "缺少 jobId")
+    result = understand.resume(jid)
+    if not result.get("ok"):
+        raise HTTPException(409, result.get("error", "无法续跑"))
+    return result
 
 
 @app.get("/api/content/search")

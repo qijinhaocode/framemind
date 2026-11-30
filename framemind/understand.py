@@ -3,16 +3,19 @@
 串联三件事（用户要的流水线）：
   扫描入库 → 自动理解（图片/画面 + 有音轨则转录）→ 合并成统一 content → 命名/搜索都基于它
 
-- 断点续跑：已理解的素材跳过（除非 force）
-- 对白过滤：低可信对白（幻觉/水印/重复）不进 content
-- 不改原始素材；只写 segments / tasks / videos.content
+- 断点续跑：素材级完成状态在 tasks/segments；job 级进度/参数落库 understand_jobs。
+- 中断机制：cancel 请求写库，worker 只在素材边界检查（优雅停止，不硬杀线程）。
+- 服务重启：残留 queued/running 的 job 标记 interrupted，前端提示「继续上次」。
+- 对白过滤：低可信对白（幻觉/水印/重复）不进 content。
+- 不改原始素材；只写 segments / tasks / videos.content / understand_jobs。
 """
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 
-from . import analyze, asr, dialogue, transcribe, vision
+from . import analyze, dialogue, transcribe, vision
 from .db import connect
 from .scanner import _now
 
@@ -40,7 +43,6 @@ def _trusted_dialogue(video_id: str) -> list[str]:
             "WHERE video_id=? AND kind='asr' AND text IS NOT NULL AND text != ''",
             (video_id,)
         ).fetchall()
-    # 只用本素材的段做跨视频统计不够；再查全局同文本出现在几个视频
     segs = [dict(r) for r in rows]
     if not segs:
         return []
@@ -54,7 +56,6 @@ def _trusted_dialogue(video_id: str) -> list[str]:
             for s in segs:
                 if s["text"].strip() == t:
                     s["_cross"] = n
-    # 用全局跨视频数判定（filter_segments 只看传入段内的重复，看不到别处素材）
     good = []
     for s in segs:
         t = s["text"].strip()
@@ -72,13 +73,10 @@ def build_content(video_id: str) -> dict:
             "AND objective IS NOT NULL AND objective != '' ORDER BY start LIMIT 6",
             (video_id,)
         ).fetchall()
-        v = conn.execute("SELECT current_name, media_kind FROM videos WHERE video_id=?", (video_id,)).fetchone()
     objectives = [dict(r)["objective"] for r in vis]
     dialogue_lines = _trusted_dialogue(video_id)
-    # 统一内容层：画面客观描述为主，可信对白作为补充
     parts = []
     if objectives:
-        # 去重保序
         seen = set()
         for o in objectives:
             if o not in seen:
@@ -117,18 +115,146 @@ def preview(root: str, force_vision: bool = False, force_asr: bool = False) -> d
             "todo_vision": len(todo_vision), "todo_asr": len(todo_asr)}
 
 
-_JOBS: dict[str, dict] = {}
+# ---------- job 级记忆（落库） ----------
+
+_PERSIST_COLS = {
+    "root", "params_json", "status", "done", "total", "progress_pct",
+    "progress", "failed_json", "cancel_req", "created_at", "updated_at", "finished_at",
+}
+
+
+def _job_from_row(row) -> dict:
+    d = dict(row)
+    try:
+        d["params"] = json.loads(d.pop("params_json") or "{}")
+    except (ValueError, TypeError):
+        d["params"] = {}
+    try:
+        d["failed"] = json.loads(d.pop("failed_json") or "[]")
+    except (ValueError, TypeError):
+        d["failed"] = []
+    return d
+
+
+def status(job_id: str) -> dict | None:
+    """从 DB 读 job 状态（服务重启后仍可查）。"""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM understand_jobs WHERE job_id=?", (job_id,)).fetchone()
+    return _job_from_row(row) if row else None
+
+
+def latest(root: str = "") -> dict | None:
+    """最近一个 job（前端刷新后恢复轮询用）。"""
+    with connect() as conn:
+        # created_at 是秒级，同一秒插入的多个 job 靠它排不出先后 → 用 rowid（插入顺序）
+        if root:
+            row = conn.execute(
+                "SELECT * FROM understand_jobs WHERE root=? ORDER BY rowid DESC LIMIT 1",
+                (_norm(root),)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM understand_jobs ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+    return _job_from_row(row) if row else None
+
+
+def _persist(job_id: str, **fields) -> None:
+    fields = {k: v for k, v in fields.items() if k in _PERSIST_COLS}
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    sets = ",".join(f"{k}=?" for k in fields)
+    with connect() as conn:
+        conn.execute(f"UPDATE understand_jobs SET {sets} WHERE job_id=?",
+                     (*fields.values(), job_id))
+        conn.commit()
+
+
+def recover_stale() -> int:
+    """服务启动时把上次残留的活跃 job 标为 interrupted（线程已随进程消失）。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT job_id, done, total FROM understand_jobs WHERE status IN ('queued','running')"
+        ).fetchall()
+        for r in rows:
+            conn.execute(
+                "UPDATE understand_jobs SET status='interrupted', progress=?, updated_at=? "
+                "WHERE job_id=?",
+                (f"服务重启中断：已完成 {r['done']}/{r['total']}，点「继续上次」从断点续跑",
+                 _now(), r["job_id"]),
+            )
+        conn.commit()
+    return len(rows)
+
+
+_ACTIVE: dict[str, dict] = {}   # jid -> {"root":..., "thread": Thread}
 _LOCK = threading.Lock()
+
+
+def _is_cancelled(job_id: str) -> bool:
+    with connect() as conn:
+        row = conn.execute("SELECT cancel_req FROM understand_jobs WHERE job_id=?", (job_id,)).fetchone()
+    return bool(row and row["cancel_req"])
+
+
+def cancel(job_id: str) -> dict:
+    """请求优雅停止：只写标志，worker 在素材边界检查后收尾。"""
+    st = status(job_id)
+    if not st:
+        return {"ok": False, "error": "任务不存在"}
+    if st["status"] in ("done", "cancelled"):
+        return {"ok": False, "error": f"任务已 {st['status']}"}
+    _persist(job_id, cancel_req=1, progress="正在停止：当前素材完成后即停止…")
+    return {"ok": True, "jobId": job_id}
+
+
+def resume(job_id: str) -> dict:
+    """从断点续跑：读旧 job 参数重启一个 job，已完成素材自动跳过。"""
+    st = status(job_id)
+    if not st:
+        return {"ok": False, "error": "任务不存在"}
+    if st["status"] in ("queued", "running"):
+        return {"ok": False, "error": "任务仍在运行，无需继续", "jobId": job_id}
+    p = st.get("params") or {}
+    return start(
+        st["root"],
+        model=p.get("model", vision.VISION_MODEL),
+        asr_model=p.get("asr_model", "small"),
+        do_vision=p.get("do_vision", True),
+        do_asr=p.get("do_asr", True),
+        force_vision=p.get("force_vision", False),
+        force_asr=p.get("force_asr", False),
+        resumed_from=job_id,
+    )
 
 
 def start(root: str, model: str = vision.VISION_MODEL, asr_model: str = "small",
           do_vision: bool = True, do_asr: bool = True,
-          force_vision: bool = False, force_asr: bool = False) -> dict:
+          force_vision: bool = False, force_asr: bool = False,
+          resumed_from: str = "") -> dict:
     """启动后台自动理解任务。返回 jobId。"""
-    jid = uuid.uuid4().hex[:12]
+    norm = _norm(root)
     with _LOCK:
-        _JOBS[jid] = {"id": jid, "root": root, "status": "queued", "progress": "排队中",
-                      "progress_pct": 0, "done": 0, "total": 0, "failed": []}
+        for jid, meta in _ACTIVE.items():
+            t = meta.get("thread")
+            if meta.get("root") == norm and t and t.is_alive():
+                return {"ok": False, "error": "该文件夹已有任务在运行", "jobId": jid}
+
+    jid = uuid.uuid4().hex[:12]
+    params = {"model": model, "asr_model": asr_model, "do_vision": do_vision,
+              "do_asr": do_asr, "force_vision": force_vision, "force_asr": force_asr,
+              "resumed_from": resumed_from}
+    now = _now()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO understand_jobs(job_id,root,params_json,status,progress,done,total,"
+            "progress_pct,failed_json,cancel_req,created_at,updated_at) "
+            "VALUES (?,?,?,'queued','排队中',0,0,0,'[]',0,?,?)",
+            (jid, norm, json.dumps(params, ensure_ascii=False), now, now),
+        )
+        conn.commit()
+
     media = _list_media(root)
 
     def run() -> None:
@@ -143,37 +269,86 @@ def start(root: str, model: str = vision.VISION_MODEL, asr_model: str = "small",
             need_a = do_asr and m["has_audio"] and (force_asr or m["video_id"] not in asr_done)
             if need_v or need_a:
                 targets.append((m, need_v, need_a))
-        with _LOCK:
-            _JOBS[jid].update(status="running", total=len(targets),
-                              progress=f"共 {len(targets)} 个待理解")
+        total = len(targets)
+        _persist(jid, status="running", total=total,
+                 progress=f"共 {total} 个待理解" if total else "没有待理解素材")
+        if not total:
+            _persist(jid, status="done", progress="没有待理解素材", progress_pct=100,
+                     finished_at=_now())
+            with _LOCK:
+                _ACTIVE.pop(jid, None)
+            return
+
+        done_count = 0
         failed: list[dict] = []
+        stopped = False
         for i, (m, need_v, need_a) in enumerate(targets, 1):
-            def progress(pct, msg, i=i, m=m):
-                overall = int(((i - 1) + pct / 100) / max(len(targets), 1) * 100)
-                with _LOCK:
-                    _JOBS[jid]["progress_pct"] = overall
-                    _JOBS[jid]["progress"] = f"[{i}/{len(targets)}] {m['current_name']} · {msg}"
+            if _is_cancelled(jid):
+                stopped = True
+                break
+
+            # 两种回调签名：vision 是 progress(cur, total, seg)；transcribe 是 progress(pct, msg)
+            def _set(frac, note, i=i, m=m):
+                overall = min(99, max(0, int(((i - 1) + frac) / total * 100)))
+                _persist(jid, progress_pct=overall,
+                         progress=f"[{i}/{total}] {m['current_name']} · {note}")
+
+            def vision_progress(cur, total_seg, seg, i=i, m=m):
+                _set(cur / max(total_seg, 1), f"画面理解 {cur}/{total_seg}", i, m)
+
+            def asr_progress(pct, msg, i=i, m=m):
+                _set(max(0, min(100, pct)) / 100, msg, i, m)
+
             try:
-                if need_v:
-                    analyze.analyze(m["video_id"], model, force=force_vision, progress=progress)
+                ar = analyze.analyze(m["video_id"], model, force=force_vision,
+                                     progress=vision_progress) if need_v else {"ok": True}
+                if need_v and not ar.get("ok"):
+                    raise RuntimeError(f"画面理解失败：{ar.get('error', '未知')}")
                 if need_a:
-                    # 复用 transcribe_file，写 sidecar 但不在这里入库；统一内容靠 build_content 读 sidecar 对白
-                    result = transcribe.transcribe_file(m["abs_path"], model=asr_model, lang="zh",
-                                                        force=False, progress=lambda p, msg: progress(p, msg))
+                    result = transcribe.transcribe_file(
+                        m["abs_path"], model=asr_model, lang="zh", force=False,
+                        progress=asr_progress)
                     _store_asr(m["video_id"], result, asr_model)
                 build_content(m["video_id"])
-                with _LOCK:
-                    _JOBS[jid]["done"] += 1
+                done_count += 1
             except Exception as e:  # noqa: BLE001
                 failed.append({"video_id": m["video_id"], "name": m["current_name"],
                                "error": f"{type(e).__name__}: {e}"})
-                with _LOCK:
-                    _JOBS[jid]["failed"] = failed
-        with _LOCK:
-            _JOBS[jid].update(status="done", progress_pct=100, failed=failed,
-                              progress=f"完成：成功 {len(targets)-len(failed)}，失败 {len(failed)}")
+            # 每个素材结束都主动落进度（不只靠回调），保证进度条持续推进
+            _persist(jid, done=done_count,
+                     progress_pct=min(99, int(i / total * 100)),
+                     progress=f"[{i}/{total}] {m['current_name']} · "
+                              f"{'失败' if failed and failed[-1]['video_id'] == m['video_id'] else '完成'}",
+                     failed_json=json.dumps(failed, ensure_ascii=False))
 
-    threading.Thread(target=run, daemon=True).start()
+        # 收尾补齐：取消可能发生在素材已写 segments 但还没合成 content 的瞬间；
+        # 续跑时这类素材会被跳过，这里统一补一次（纯 DB 操作，很快）。
+        for m in media:
+            vid = m["video_id"]
+            with connect() as conn:
+                has = conn.execute(
+                    "SELECT 1 FROM segments WHERE video_id=? LIMIT 1", (vid,)
+                ).fetchone()
+                empty = conn.execute(
+                    "SELECT content_text FROM videos WHERE video_id=?", (vid,)
+                ).fetchone()
+            if has and empty and not empty["content_text"]:
+                build_content(vid)
+
+        if stopped:
+            _persist(jid, status="cancelled", progress_pct=int(done_count / total * 100),
+                     progress=f"已停止：完成 {done_count}/{total}，失败 {len(failed)}。点「继续上次」从断点续跑",
+                     finished_at=_now())
+        else:
+            _persist(jid, status="done", progress_pct=100, finished_at=_now(),
+                     progress=f"完成：成功 {total - len(failed)}，失败 {len(failed)}")
+        with _LOCK:
+            _ACTIVE.pop(jid, None)
+
+    t = threading.Thread(target=run, name=f"understand-{jid}", daemon=True)
+    with _LOCK:
+        _ACTIVE[jid] = {"root": norm, "thread": t}
+    t.start()
     return {"ok": True, "jobId": jid, "total": len(media)}
 
 
@@ -193,9 +368,3 @@ def _store_asr(video_id: str, result: dict, model: str) -> int:
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         conn.commit()
     return len(rows)
-
-
-def status(job_id: str) -> dict | None:
-    with _LOCK:
-        j = _JOBS.get(job_id)
-        return dict(j) if j else None
