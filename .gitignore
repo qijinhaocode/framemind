@@ -1,0 +1,17 @@
+# 本地依赖与缓存
+.venv/
+__pycache__/
+*.py[cod]
+
+# 运行时数据（真实素材库在 ~/.framemind/，不进仓库）
+*.db
+*.db.bak*
+*.sqlite
+
+# macOS
+.DS_Store
+._*
+
+# 素材侧车文件（若测试样本落在仓库内）
+*.srt
+*.asr.json

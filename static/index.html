@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameMind · 本地素材整理与搜索</title>
+<style>
+  :root{--bg:#f6f7f9;--panel:#fff;--line:#e3e6ea;--text:#1f2329;--muted:#6b7280;--accent:#2563eb;--ok:#0f9960;--warn:#d97706;--danger:#dc2626}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+  header{background:var(--panel);border-bottom:1px solid var(--line);padding:14px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  h1{font-size:17px;margin:0;font-weight:650}
+  .chip{background:#eef2ff;color:#3730a3;border-radius:999px;padding:3px 10px;font-size:12px}
+  .chip.gray{background:#f1f3f5;color:var(--muted)}
+  main{padding:16px 20px;display:grid;grid-template-columns:220px 1fr 340px;gap:14px;height:calc(100vh - 64px)}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+  .panel h2{font-size:13px;margin:0;padding:11px 14px;border-bottom:1px solid var(--line);color:var(--muted);font-weight:600}
+  .body{padding:12px 14px;overflow:auto;flex:1;min-height:0}
+  .toolbar{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input[type=text],textarea,select{font:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 9px;background:#fff;color:var(--text)}
+  input[type=text]:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:var(--accent)}
+  #folder{flex:1;min-width:260px}
+  button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 13px;cursor:pointer;color:var(--text)}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{filter:brightness(.94);color:#fff}
+  button.danger{color:var(--danger)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  label.chk{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .root-item{padding:8px 9px;border-radius:7px;cursor:pointer;word-break:break-all;font-size:12px}
+  .root-item:hover,.root-item.active{background:#eef2ff;color:#1d4ed8}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--panel)}
+  tr{cursor:pointer}
+  tr:hover td{background:#f8fafc}
+  tr.active td{background:#eef2ff}
+  .muted{color:var(--muted)}
+  .tiny{font-size:11px}
+  .kv{display:grid;grid-template-columns:88px 1fr;gap:5px 10px;font-size:12.5px;margin-bottom:12px}
+  .kv .k{color:var(--muted)}
+  .kv .v{word-break:break-all}
+  textarea{width:100%;min-height:62px;resize:vertical}
+  .field{margin-bottom:10px}
+  .field label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+  .field input{width:100%}
+  .plan{border:1px solid var(--line);border-radius:7px;padding:8px;margin-bottom:7px;font-size:12px}
+  .plan .old{color:var(--muted);text-decoration:line-through;word-break:break-all}
+  .plan .new{word-break:break-all;font-weight:600}
+  .msg{padding:8px 10px;border-radius:7px;margin-bottom:10px;font-size:12.5px;display:none}
+  .msg.show{display:block}
+  .msg.ok{background:#ecfdf5;color:#065f46}
+  .msg.err{background:#fef2f2;color:#991b1b}
+  .hint{font-size:11.5px;color:var(--muted);margin-top:6px}
+  /* V0.3 视觉分析 */
+  .seg{display:flex;gap:10px;align-items:flex-start;padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:#fff}
+  .seg.active{border-color:var(--accent);background:#f5f8ff}
+  .seg img{width:96px;height:54px;object-fit:cover;border-radius:6px;background:#eef2ff;flex:none;cursor:zoom-in}
+  .seg .t{font-variant-numeric:tabular-nums;color:var(--accent);font-weight:650;font-size:12px}
+  .seg .desc{font-size:12.5px;line-height:1.45;margin:3px 0}
+  .seg .hintline{font-size:11.5px;color:var(--muted)}
+  .mood-pill{display:inline-block;background:#f1f5f9;border-radius:999px;padding:1px 8px;font-size:11px;margin-right:4px;color:#475569}
+  .status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#cbd5e1;margin-right:5px}
+  .status-dot.running{background:var(--warn)}
+  .status-dot.done{background:var(--ok)}
+  .status-dot.failed,.status-dot.partial{background:var(--danger)}
+  /* 语音转录模态框 */
+  .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:50}
+  .modal-mask.show{display:flex}
+  .modal{background:var(--panel);border-radius:12px;width:min(860px,92vw);max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+  .modal h2{margin:0;padding:16px 20px;border-bottom:1px solid var(--line);font-size:16px;display:flex;justify-content:space-between;align-items:center}
+  .modal .mbody{padding:18px 20px;overflow:auto;flex:1}
+  .modal .mfoot{padding:12px 20px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
+  .modal .close{cursor:pointer;border:0;background:none;font-size:20px;color:var(--muted);line-height:1}
+  #asrTranscript{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font-size:12.5px;line-height:1.7;max-height:320px;overflow:auto;font-family:ui-monospace,"PingFang SC",monospace}
+  .asr-progress{color:var(--accent);font-size:12.5px;margin:8px 0;min-height:18px}
+  .asr-bar{height:8px;border-radius:999px;background:#e6ebf2;overflow:hidden;margin:6px 0 2px}
+  .asr-bar > i{display:block;height:100%;width:0;background:var(--accent);border-radius:999px;transition:width .4s ease}
+  .asr-bar.done > i{background:var(--ok)}
+  .asr-bar.failed > i{background:var(--danger)}
+  /* V0.4 批量转录 / 对话时间线 */
+  .tl-item{padding:8px 10px;border-left:3px solid var(--accent);background:#f8fafc;border-radius:0 7px 7px 0;margin-bottom:8px;cursor:pointer}
+  .tl-item:hover{background:#eef2ff}
+  .tl-item .tc{font-variant-numeric:tabular-nums;color:var(--accent);font-size:12px;font-weight:600}
+  .tl-item .tx{font-size:12.5px;margin-top:2px}
+  .stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+  .stat{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px;text-align:center}
+  .stat .n{font-size:20px;font-weight:650;color:var(--accent)}
+  .stat .l{font-size:11px;color:var(--muted);margin-top:2px}
+  .src-tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:999px;margin-left:6px}
+  .src-tag.ai{background:#eef2ff;color:#3730a3}
+  .src-tag.manual{background:#ecfdf5;color:#065f46}
+  .src-tag.fallback{background:#f1f3f5;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>FrameMind</h1>
+  <span class="chip" id="chipFfprobe">ffprobe 检测中…</span>
+  <span class="chip gray" id="chipDb">—</span>
+  <span class="chip gray" id="chipTotal">0 个视频</span>
+  <span class="muted tiny">本地运行 · 原始视频永不修改</span>
+  <button id="btnUnderstand" class="primary">自动理解全部</button>
+  <button id="btnOpenBatch">批量转录</button>
+  <button id="btnOpenTimeline">对话时间线</button>
+  <button id="btnOpenAsr" style="margin-left:auto">🎙 语音转文字</button>
+</header>
+
+<main>
+  <div class="toolbar">
+    <input type="text" id="folder" placeholder="选择或粘贴素材文件夹绝对路径">
+    <button id="btnPick">选择文件夹…</button>
+    <button class="primary" id="btnScan">扫描整理</button>
+    <label class="chk"><input type="checkbox" id="writeJson" checked> 生成旁路 JSON</label>
+    <select id="searchMode" title="搜索范围">
+      <option value="video">搜视频</option>
+      <option value="scene">搜片段</option>
+      <option value="dialogue">搜对话</option>
+    </select>
+    <input type="text" id="search" placeholder="搜索：大海道 AND 欣姐" style="min-width:220px">
+    <button id="btnSearch" class="primary">搜索</button>
+    <button id="btnClear">全部</button>
+  </div>
+
+  <section class="panel">
+    <h2>素材根目录</h2>
+    <div class="body" id="roots"><div class="muted">尚无扫描记录</div></div>
+  </section>
+
+  <section class="panel">
+    <h2 id="listTitle">素材列表</h2>
+    <div class="body" style="padding:0;overflow:auto">
+      <table>
+        <thead><tr id="listHead"><th>文件</th><th>拍摄时间</th><th>来源</th><th>时长</th><th>分辨率</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="5" class="muted">先选一个文件夹并扫描</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>详情 / 分析 / 整理</h2>
+    <div class="body" id="detail">
+      <div class="msg" id="msg"></div>
+      <div class="muted">点击左侧列表中的视频查看详情</div>
+    </div>
+  </section>
+</main>
+
+<div class="modal-mask" id="batchModal">
+  <div class="modal">
+    <h2>批量转录整个素材库 <button class="close" id="batchClose" title="关闭">×</button></h2>
+    <div class="mbody">
+      <div class="field"><label>素材根目录（先扫描过的）</label>
+        <input type="text" id="batchRoot" placeholder="留空则用当前选中的文件夹"></div>
+      <div class="row" style="margin-bottom:12px">
+        <label class="chk tiny">模型
+          <select id="batchModel">
+            <option value="small" selected>small（推荐，已缓存）</option>
+            <option value="base">base（快）</option>
+            <option value="tiny">tiny（最快）</option>
+            <option value="medium">medium（更准，需下载）</option>
+            <option value="large-v3">large-v3（最准，需下载）</option>
+          </select></label>
+        <label class="chk tiny">语言
+          <select id="batchLang"><option value="zh">中文</option><option value="en">英文</option><option value="auto">自动</option></select></label>
+        <label class="chk tiny"><input type="checkbox" id="batchForce"> 全部重转</label>
+        <button id="batchPreview">预览任务</button>
+      </div>
+      <div id="batchPreviewBox" class="muted tiny" style="margin-bottom:10px">点「预览任务」看哪些视频待转录。</div>
+      <div class="asr-progress" id="batchProgress"></div>
+      <div class="asr-bar" id="batchBar"><i></i></div>
+      <div id="batchLog" class="muted tiny" style="max-height:200px;overflow:auto;white-space:pre-wrap"></div>
+    </div>
+    <div class="mfoot">
+      <button id="batchStart" class="primary">开始批量转录</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="timelineModal">
+  <div class="modal">
+    <h2>全库对话时间线 <button class="close" id="timelineClose" title="关闭">×</button></h2>
+    <div class="mbody">
+      <div class="stat-grid" id="timelineStats"></div>
+      <div class="row" style="margin-bottom:12px">
+        <input type="text" id="timelineSearch" placeholder="搜对白：欣姐 AND 无人区" style="flex:1;min-width:240px">
+        <button id="timelineSearchBtn">搜索对白</button>
+        <button id="timelineClear">全部</button>
+      </div>
+      <div id="timelineList"><div class="muted">加载中…</div></div>
+    </div>
+    <div class="mfoot"><span class="muted tiny">按素材拍摄时间排序 · 点条目定位到视频</span></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="asrModal">
+  <div class="modal">
+    <h2>语音转文字 <button class="close" id="asrClose" title="关闭">×</button></h2>
+    <div class="mbody">
+      <div class="field"><label>视频 / 音频文件（本地路径）</label>
+        <div class="row"><input type="text" id="asrPath" placeholder="选文件或粘贴路径，如 /Users/.../VID_2026.mp4" style="flex:1;min-width:320px">
+        <button id="asrPick">选择文件…</button></div>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <label class="chk tiny">模型
+          <select id="asrModel">
+            <option value="tiny">tiny（最快，已缓存）</option>
+            <option value="base">base（快，已缓存）</option>
+            <option value="small" selected>small（推荐，已缓存）</option>
+            <option value="medium">medium（更准，首次需下载）</option>
+            <option value="large-v3">large-v3（最准，首次需下载）</option>
+          </select>
+        </label>
+        <label class="chk tiny">语言
+          <select id="asrLang">
+            <option value="zh">中文</option>
+            <option value="en">英文</option>
+            <option value="auto">自动检测</option>
+          </select>
+        </label>
+        <label class="chk tiny"><input type="checkbox" id="asrForce"> 重新转录（忽略已有文字稿）</label>
+      </div>
+      <div class="asr-progress" id="asrProgress"></div>
+      <div class="asr-bar" id="asrBar"><i></i></div>
+      <div id="asrTranscript" class="muted">选择文件并点「开始转录」，文字稿会显示在这里，同时保存到视频旁边的 .txt 和 .srt 文件。</div>
+    </div>
+    <div class="mfoot">
+      <button id="asrDownloadSrt" disabled>下载 SRT</button>
+      <button id="asrDownloadTxt" disabled>下载 TXT</button>
+      <button id="asrStart" class="primary">开始转录</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
